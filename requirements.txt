@@ -1,0 +1,5 @@
+# Dependências do projeto - OrçaBot (Automação de Orçamentos em PDF)
+python-telegram-bot>=21.6,<23.0
+requests>=2.32.0
+PyMuPDF>=1.24.0
+python-dotenv>=1.0.1

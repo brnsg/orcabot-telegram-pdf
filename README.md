@@ -1,0 +1,144 @@
+# OrçaBot — Automação de Orçamentos em PDF via Telegram e APIs
+
+Projeto desenvolvido para a disciplina **Automação e Programabilidade em Redes** (UniSenac Campus Pelotas).
+
+---
+
+## 1. Sobre o Projeto e Problema Resolvido
+
+### A Dor Real
+Em rotinas comerciais e de prestação de serviços, emitir orçamentos em PDF costuma ser um processo manual, lento e sujeito a erros humanos: buscar dados cadastrais da empresa e do cliente (razão social, endereço, bairro, CEP), consultar tabelas de preços, calcular subtotais/descontos manualmente, montar o documento e enviar ao cliente.
+
+### A Solução e o Ganho Prático
+O **OrçaBot** automatiza todo esse fluxo diretamente pelo **Telegram**, com menu interativo e comandos `/`:
+- **Preenchimento automático via APIs HTTPS:** ao informar um **CNPJ** (14 dígitos) ou **CEP** (8 dígitos), o bot consulta **BrasilAPI / ViaCEP / ReceitaWS** (com fallback automático de resiliência) para preencher cabeçalho da empresa e dados do cliente sem digitação manual.
+- **Campos opcionais inteligentes:** permite complementar **CPF/CNPJ**, **Telefone**, **E-mail** e **Inscrição Estadual** em um toque quando ainda não estiverem preenchidos — e nenhuma informação de exemplo entra no PDF final.
+- **CRUD completo do catálogo JSON pelo Telegram:** cadastrar, editar (nº no catálogo, código/EAN, descrição, unidade e preço) e excluir itens de `catalogo.json` direto pelo chat, inclusive durante um orçamento.
+- **Regras de negócio e entrega instantânea:** aplica validação condicional (`if/else`) de **5% de desconto atacado a partir de R$ 1.500,00**, gera um **PDF A4 formatado** com PyMuPDF, entrega o arquivo direto no Telegram, registra o histórico no **SQLite** e pode notificar um **Webhook do Discord**.
+- **Configurações e limpeza controlada (`/config`):** permite zerar histórico/PDFs, dados da empresa, catálogo ou fazer reset completo com tela de confirmação.
+
+---
+
+## 2. Arquitetura e Fluxo de Funcionamento
+
+O fluxo segue o modelo **Gatilho → Enriquecimento em Rede → Processamento Estruturado → Geração de Artefato → Saída/Auditoria**:
+
+```mermaid
+flowchart LR
+    U["Usuário no Telegram<br/>(/start, /novo, /empresa, /catalogo, /status, /config)"] -->|HTTPS Long Polling| B["bot.py<br/>(Motor Python + Auth)"]
+    B -->|CNPJ / CEP via HTTPS| API1["BrasilAPI / ViaCEP<br/>(JSON REST)"]
+    API1 -.->|Fallback se timeout/429/5xx| API2["ReceitaWS / BrasilAPI<br/>(Resiliência)"]
+    B <-->|CRUD JSON| CAT["catalogo.json"]
+    B -->|Validação + if/else| CALC["calculator.py<br/>(Totais e Desconto 5%)"]
+    CALC --> PDF["pdf_engine.py<br/>(PyMuPDF A4)"]
+    PDF -->|Entrega do PDF + Resumo| U
+    PDF -->|Persistência| DB["SQLite<br/>(data/orcamentos.db)"]
+    B -.->|HTTPS POST Embed JSON| DISC["Discord Webhook<br/>(Auditoria Opcional)"]
+```
+
+### Estrutura de Arquivos
+- `bot.py` — Orquestração do Bot do Telegram, menu interativo (`/start`), controle de acesso (`ALLOWED_USER_IDS`), fluxo guiado (`/novo`), gestão da empresa (`/empresa`), CRUD do catálogo (`/catalogo`), limpeza de dados (`/config`), tutorial interativo (`/tutorial`), diagnóstico de rede (`/status`) e tratamento global de erros.
+- `api_client.py` — Comunicação HTTPS com **BrasilAPI**, **ViaCEP** e **ReceitaWS** com fallback automático, health-check de latência (ms) e integração opcional com **Discord Webhook**.
+- `calculator.py` — Leitura e persistência do `catalogo.json`, interpretação/validação de itens e regra condicional (`if/else`) de desconto automático (5% a partir de R$ 1.500,00).
+- `pdf_engine.py` — Motor vetorial de geração do PDF A4 com PyMuPDF (`pymupdf`), tabela zebrada, quebra automática de linhas e fallback de fonte multiplataforma.
+- `database.py` — Persistência em SQLite para histórico de orçamentos, numeração sequencial, reenvio de PDFs (`/pdf <numero>`), perfil da empresa emissora e rotinas de limpeza.
+- `config.py` — Carregamento seguro de credenciais e parâmetros via `.env`.
+- `catalogo.json` — Catálogo estruturado de produtos e serviços em JSON.
+- `tests/test_pipeline.py` — Suíte com 8 testes automatizados cobrindo regras de cálculo, CRUD do catálogo, persistência SQLite, limpeza de configurações, resiliência de fallback e geração de PDF.
+
+---
+
+## 3. Tecnologias e APIs Utilizadas
+
+| Camada | Tecnologia / Serviço | Finalidade |
+| :--- | :--- | :--- |
+| **Linguagem** | Python 3.12+ | Motor principal de automação |
+| **Bot / Gatilho** | `python-telegram-bot` (Telegram Bot API) | Recebimento de comandos via HTTPS Long Polling, menus interativos e entrega do PDF |
+| **APIs de CNPJ** | BrasilAPI (primária) + ReceitaWS (fallback) | Consulta automatizada de Razão Social e endereço via HTTPS/JSON com tolerância a falhas |
+| **APIs de CEP** | ViaCEP (primária) + BrasilAPI v2 (fallback) | Preenchimento automático de endereço a partir do CEP via HTTPS/JSON |
+| **Auditoria (Opcional)** | Discord Webhook API (HTTP POST JSON) | Notificação em tempo real de orçamentos emitidos (ativa quando configurada no `.env`) |
+| **Geração de PDF** | PyMuPDF (`pymupdf`) | Renderização vetorial de PDF A4 com tabela zebrada e alinhamento preciso |
+| **Dados Estruturados** | JSON (`catalogo.json`, payloads REST) + SQLite | Catálogo editável, empresa emissora, histórico e numeração sequencial |
+| **Segurança** | `python-dotenv` (`.env`) | Isolamento de tokens, IDs autorizados (`ALLOWED_USER_IDS`) e parâmetros |
+
+---
+
+## 4. Pré-requisitos e Como Executar
+
+### Pré-requisitos
+- **Python 3.10+** instalado
+- Conta no **Telegram** e um token de bot criado no [@BotFather](https://t.me/BotFather)
+
+### Passo a passo
+
+1. **Clone o repositório:**
+   ```bash
+   git clone https://github.com/brnsg/orcabot-telegram-pdf.git
+   cd orcabot-telegram-pdf
+   ```
+
+2. **Crie e ative o ambiente virtual:**
+   ```powershell
+   # Windows (PowerShell)
+   python -m venv venv
+   .\venv\Scripts\Activate.ps1
+   ```
+   ```bash
+   # Linux / macOS
+   python3 -m venv venv
+   source venv/bin/activate
+   ```
+
+3. **Instale as dependências:**
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+4. **Configure as variáveis de ambiente:**
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+   Edite o arquivo `.env` e preencha:
+   - `TELEGRAM_BOT_TOKEN` (obtido no `@BotFather`)
+   - *(Após o primeiro `/start`)* `ALLOWED_USER_IDS` com o seu Telegram ID numérico
+   - *(Opcional)* `DISCORD_WEBHOOK_URL` para ativar o canal de auditoria no Discord
+
+5. **Execute os testes automatizados (sem precisar de token do Telegram):**
+   ```bash
+   python -m unittest discover -s tests -v
+   ```
+
+6. **Inicie o bot:**
+   ```bash
+   python bot.py
+   ```
+
+---
+
+## 5. Demonstração (Resultados)
+
+### Diagnóstico de Rede e Latência em Tempo Real (`/status`)
+![Diagnóstico das APIs no Telegram](docs/telegram_status.png)
+
+### Fluxo Guiado de Emissão de Orçamento (`/novo`)
+![Fluxo interativo /novo no Telegram](docs/telegram_novo.png)
+
+### Comprovante de Orçamento Gerado Automaticamente em PDF A4
+![Exemplo de PDF gerado pelo OrçaBot](docs/pdf_exemplo.png)
+
+### Exemplo de Log de Execução
+```text
+2026-12-02 21:05:31 | INFO     | orcabot    | Banco de dados SQLite inicializado em: .../data/orcamentos.db
+2026-12-02 21:05:31 | INFO     | orcabot    | Iniciando OrçaBot via Long Polling (Telegram Bot API)...
+2026-12-02 21:05:32 | INFO     | orcabot    | Menu de comandos (/) registrado no Telegram.
+2026-12-02 21:06:15 | INFO     | api_client | Consultando CEP 96015000 (primário: ViaCEP)
+2026-12-02 21:06:42 | INFO     | orcabot    | Orçamento #000000001 gerado e entregue (total R$ 1.909,02).
+```
+
+---
+
+## 6. Melhorias Futuras (Roadmap)
+
+1. **Modo Multi-usuário com Armazenamento em Nuvem via `file_id`:** isolar registros por `telegram_user_id` no banco e gerar PDFs em memória (`BytesIO`), reutilizando o `file_id` do Telegram sem armazenar arquivos `.pdf` no disco do servidor.
+2. **Orquestração Híbrida com n8n + Webhook:** migrar o gatilho de *Long Polling* para *Webhook HTTPS* integrado a um fluxo n8n com envio automático do PDF também por e-mail ao cliente e sincronização com Google Sheets.
+3. **Follow-up Automatizado (Agendamento Cron):** criar rotina agendada que identifica orçamentos emitidos há mais de 3 dias sem fechamento e dispara um lembrete no Telegram para acompanhamento comercial.

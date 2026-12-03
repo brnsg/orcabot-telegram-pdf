@@ -1,0 +1,58 @@
+[
+  {
+    "codigo": "01",
+    "ean": "7890001000011",
+    "descricao": "CABO DE REDE UTP CAT6 100% COBRE (CAIXA 305M)",
+    "un": "CX",
+    "valor_unitario": 489.90
+  },
+  {
+    "codigo": "02",
+    "ean": "7890001000028",
+    "descricao": "PATCH CORD CAT6 GIGABIT 2,0M AZUL",
+    "un": "UN",
+    "valor_unitario": 18.50
+  },
+  {
+    "codigo": "03",
+    "ean": "7890001000035",
+    "descricao": "SWITCH GIGABIT 8 PORTAS 10/100/1000 MBPS",
+    "un": "UN",
+    "valor_unitario": 149.90
+  },
+  {
+    "codigo": "04",
+    "ean": "7890001000042",
+    "descricao": "ROTEADOR WI-FI 6 DUAL BAND AX1800",
+    "un": "UN",
+    "valor_unitario": 329.00
+  },
+  {
+    "codigo": "05",
+    "ean": "7890001000059",
+    "descricao": "CONECTOR RJ45 CAT6 MACHO (PACOTE C/ 50 UN)",
+    "un": "PC",
+    "valor_unitario": 34.90
+  },
+  {
+    "codigo": "06",
+    "ean": "7890001000066",
+    "descricao": "CANALETA SISTEMA X C/ ADESIVO 20x10MM 2M",
+    "un": "BR",
+    "valor_unitario": 9.80
+  },
+  {
+    "codigo": "07",
+    "ean": "7890001000073",
+    "descricao": "NOBREAK 600VA BIVOLT 4 TOMADAS",
+    "un": "UN",
+    "valor_unitario": 399.00
+  },
+  {
+    "codigo": "08",
+    "ean": "7890001000080",
+    "descricao": "SERVICO TECNICO - PASSAGEM E CERTIFICACAO DE PONTO DE REDE",
+    "un": "SV",
+    "valor_unitario": 120.00
+  }
+]
