@@ -88,15 +88,8 @@ def wrap_text(text: str, max_width: float, f_obj: fitz.Font, fontsize: float) ->
     return final_lines if final_lines else [""]
 
 
-def generate_pdf(data: dict[str, Any], output_path: str | Path) -> str:
-    """
-    Gera o arquivo PDF A4 de orçamento a partir do dicionário estruturado `data`.
-
-    Retorna o caminho completo do arquivo gerado.
-    """
-    output_path = str(output_path)
-    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-
+def _build_pdf_document(data: dict[str, Any]) -> fitz.Document:
+    """Monta o documento PDF A4 em memória a partir do dicionário estruturado `data`."""
     doc = fitz.open()
     page = doc.new_page(width=595.32, height=841.92)
     fontfile, fontname, f_obj = _resolve_font()
@@ -334,6 +327,30 @@ def generate_pdf(data: dict[str, Any], output_path: str | Path) -> str:
     # Rodapé da página
     _insert_text(page, fitz.Point(491.40, 812.34), data.get("pagina", "Página 1 de 1"), 9.96, fontfile, fontname)
 
-    doc.save(output_path)
-    doc.close()
+    return doc
+
+
+def generate_pdf_bytes(data: dict[str, Any]) -> bytes:
+    """
+    Gera o PDF A4 100% em memória RAM (sem gravar arquivo no disco).
+    Ideal para envio direto ao Telegram e armazenamento em nuvem via file_id.
+    """
+    doc = _build_pdf_document(data)
+    try:
+        return doc.tobytes(deflate=True)
+    finally:
+        doc.close()
+
+
+def generate_pdf(data: dict[str, Any], output_path: str | Path) -> str:
+    """
+    Gera e salva o arquivo PDF A4 de orçamento em disco (útil para testes/exportação).
+    """
+    output_path = str(output_path)
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    doc = _build_pdf_document(data)
+    try:
+        doc.save(output_path)
+    finally:
+        doc.close()
     return output_path

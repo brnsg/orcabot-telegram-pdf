@@ -13,10 +13,10 @@ Fluxo principal (Gatilho -> Enriquecimento em Rede -> Regras -> PDF -> Entrega):
 
 import asyncio
 import html
+import io
 import logging
 import sys
 import warnings
-from pathlib import Path
 from typing import Any
 
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -100,10 +100,44 @@ def configurar_logs() -> None:
 logger = logging.getLogger("orcabot")
 
 
+def _uid(update: Update) -> int:
+    """Retorna o ID numérico da conta do Telegram para isolamento multi-usuário."""
+    user = update.effective_user
+    return int(user.id) if user else 0
+
+
+def _obter_catalogo(user_id: int) -> list[dict[str, Any]]:
+    return database.obter_catalogo_usuario(user_id)
+
+
+def _adicionar_produto(user_id: int, descricao: str, valor_unitario: float, un: str = "UN") -> dict[str, Any]:
+    atual = _obter_catalogo(user_id)
+    nova_lista, novo = calculator.adicionar_produto_lista(atual, descricao, valor_unitario, un=un)
+    database.salvar_catalogo_usuario(user_id, nova_lista)
+    return novo
+
+
+def _editar_produto(user_id: int, codigo: str, campo: str, novo_valor: Any) -> dict[str, Any] | None:
+    atual = _obter_catalogo(user_id)
+    nova_lista, atualizado = calculator.editar_produto_lista(atual, codigo, campo, novo_valor)
+    if atualizado is not None:
+        database.salvar_catalogo_usuario(user_id, nova_lista)
+    return atualizado
+
+
+def _excluir_produto(user_id: int, codigo: str) -> dict[str, Any] | None:
+    atual = _obter_catalogo(user_id)
+    nova_lista, removido = calculator.excluir_produto_lista(atual, codigo)
+    if removido is not None:
+        database.salvar_catalogo_usuario(user_id, nova_lista)
+    return removido
+
+
 def _usuario_autorizado(update: Update) -> bool:
     """
     Verifica se o usuário do Telegram tem permissão para operar o bot.
-    Se ALLOWED_USER_IDS estiver vazio, permite acesso (modo de configuração inicial).
+    Por padrão (ALLOWED_USER_IDS vazio), qualquer conta pode usar o bot com dados
+    100% isolados pelo próprio telegram_user_id.
     """
     if not config.ALLOWED_USER_IDS:
         return True
@@ -401,29 +435,29 @@ def _teclado_menu_principal() -> InlineKeyboardMarkup:
     )
 
 
-def _montar_view_configuracoes() -> tuple[str, InlineKeyboardMarkup]:
-    qtd_orc = database.contar_orcamentos()
-    qtd_pdfs = len(list(config.OUTPUT_DIR.glob("*.pdf"))) if config.OUTPUT_DIR.exists() else 0
-    empresa = database.obter_empresa()
+def _montar_view_configuracoes(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
+    qtd_orc = database.contar_orcamentos(user_id=user_id)
+    empresa = database.obter_empresa(user_id=user_id)
     emp_nome = empresa.get("empresa_nome", "").strip()
     emp_status = html.escape(emp_nome) if emp_nome else "<i>(vazio)</i>"
-    qtd_cat = len(calculator.carregar_catalogo())
+    qtd_cat = len(_obter_catalogo(user_id))
 
     texto = (
-        "⚙️ <b>Configurações e Limpeza de Dados</b>\n\n"
-        "📊 <b>Dados armazenados localmente agora:</b>\n"
-        f"• <b>Histórico (e dados de clientes):</b> {qtd_orc} orçamento(s) • {qtd_pdfs} PDF(s)\n"
+        "⚙️ <b>Configurações da Sua Conta</b>\n\n"
+        "📊 <b>Dados salvos apenas na sua conta agora:</b>\n"
+        f"• <b>Histórico (e dados de clientes):</b> {qtd_orc} orçamento(s)\n"
         f"• <b>Empresa emissora:</b> {emp_status}\n"
-        f"• <b>Catálogo (<code>catalogo.json</code>):</b> {qtd_cat} produto(s)\n\n"
-        "<i>Obs.: dados de clientes não ficam em tabela separada — apenas nos orçamentos do histórico.</i>\n\n"
+        f"• <b>Seu catálogo de produtos:</b> {qtd_cat} produto(s)\n"
+        "• <b>Armazenamento de PDFs:</b> ☁️ Nuvem do Telegram (0 arquivos no disco)\n\n"
+        "<i>Seus dados são 100% isolados da conta de outros usuários.</i>\n\n"
         "Escolha o que deseja limpar:"
     )
     teclado = InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("🗑️ Limpar Histórico e PDFs (inclui clientes)", callback_data="cfg_pedir_historico")],
-            [InlineKeyboardButton("🏢 Limpar Dados da Empresa", callback_data="cfg_pedir_empresa")],
-            [InlineKeyboardButton("📋 Limpar Catálogo", callback_data="cfg_pedir_catalogo")],
-            [InlineKeyboardButton("⚠️ Apagar Tudo (Reset Completo)", callback_data="cfg_pedir_tudo")],
+            [InlineKeyboardButton("🗑️ Limpar Meu Histórico (inclui clientes)", callback_data="cfg_pedir_historico")],
+            [InlineKeyboardButton("🏢 Limpar Minha Empresa", callback_data="cfg_pedir_empresa")],
+            [InlineKeyboardButton("📋 Limpar Meu Catálogo", callback_data="cfg_pedir_catalogo")],
+            [InlineKeyboardButton("⚠️ Apagar Tudo da Minha Conta", callback_data="cfg_pedir_tudo")],
             [InlineKeyboardButton("🏠 Menu Principal", callback_data="menu_principal")],
         ]
     )
@@ -606,29 +640,19 @@ TUTORIAL_TEXTOS = {
 
 def _texto_menu_principal(update: Update) -> str:
     user = update.effective_user
-    user_id = user.id if user else "N/A"
     nome = html.escape(user.first_name) if user and user.first_name else "usuário"
-
-    aviso_seg = ""
-    if not config.ALLOWED_USER_IDS:
-        aviso_seg = (
-            "\n⚠️ <i>Dica de segurança:</i> <code>ALLOWED_USER_IDS</code> está vazio. "
-            f"Adicione <code>ALLOWED_USER_IDS={user_id}</code> no seu <code>.env</code> "
-            "para restringir o bot apenas a você.\n"
-        )
 
     return (
         f"👋 Olá, <b>{nome}</b>! Bem-vindo ao <b>OrçaBot</b>.\n\n"
         "Eu automatizo a criação de <b>orçamentos em PDF</b> integrando consultas de "
-        "<b>CNPJ/CEP</b>, cálculo automático de descontos progressivos e histórico salvo.\n"
-        f"{aviso_seg}\n"
+        "<b>CNPJ/CEP</b>, cálculo automático de descontos e histórico salvo <b>exclusivamente na sua conta</b>.\n\n"
         "📌 <b>Comandos disponíveis:</b>\n"
         "• /novo — Criar um novo orçamento em PDF\n"
-        "• /empresa — Configurar dados da empresa no PDF\n"
-        "• /catalogo — Ver e editar itens do <code>catalogo.json</code>\n"
-        "• /historico — Listar os últimos orçamentos gerados\n"
+        "• /empresa — Configurar dados da sua empresa no PDF\n"
+        "• /catalogo — Ver e editar seu catálogo de produtos\n"
+        "• /historico — Listar seus últimos orçamentos gerados\n"
         "• /pdf <code>&lt;numero&gt;</code> — Reenviar um PDF salvo (ex.: <code>/pdf 1</code>)\n"
-        "• /config — Configurações e limpeza de dados\n"
+        "• /config — Configurações e limpeza dos seus dados\n"
         "• /status — Testar conectividade e latência das APIs\n"
         "• /tutorial — Guia passo a passo interativo\n"
         "• /cancelar — Cancelar operação em andamento\n\n"
@@ -636,16 +660,16 @@ def _texto_menu_principal(update: Update) -> str:
     )
 
 
-def _montar_historico_view() -> tuple[str, InlineKeyboardMarkup]:
-    registros = database.listar_ultimos(limit=5)
+def _montar_historico_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
+    registros = database.listar_ultimos(user_id=user_id, limit=5)
     if not registros:
         return (
-            "📭 <b>Nenhum orçamento registrado ainda.</b>\n\n"
+            "📭 <b>Nenhum orçamento registrado na sua conta ainda.</b>\n\n"
             "Clique em <b>🧾 Novo Orçamento</b> para emitir o primeiro!",
             _teclado_voltar_menu(),
         )
 
-    linhas = ["🗂️ <b>Últimos 5 Orçamentos Emitidos</b>\n"]
+    linhas = ["🗂️ <b>Seus Últimos 5 Orçamentos Emitidos</b>\n"]
     botoes: list[list[InlineKeyboardButton]] = []
     for reg in registros:
         num = html.escape(reg["numero"])
@@ -665,7 +689,7 @@ def _montar_historico_view() -> tuple[str, InlineKeyboardMarkup]:
     return "\n".join(linhas), InlineKeyboardMarkup(botoes)
 
 
-async def _montar_status_texto() -> str:
+async def _montar_status_texto(user_id: int) -> str:
     resultados_apis = await asyncio.to_thread(api_client.verificar_saude_apis)
 
     linhas = ["📡 <b>Diagnóstico de Rede e Serviços</b>\n"]
@@ -680,30 +704,43 @@ async def _montar_status_texto() -> str:
 
     if config.DISCORD_WEBHOOK_URL:
         linhas.append("💬 <b>Discord Webhook:</b> 🟢 Configurado")
-    qtd_historico = len(database.listar_ultimos(limit=100))
-    linhas.append(f"🗄️ <b>Banco SQLite:</b> 🟢 Operacional ({qtd_historico} registro(s))")
+    qtd_historico = database.contar_orcamentos(user_id=user_id)
+    linhas.append(f"🗄️ <b>Banco SQLite (sua conta):</b> 🟢 Operacional ({qtd_historico} registro(s))")
+    linhas.append("☁️ <b>Armazenamento de PDFs:</b> Telegram Cloud (em memória / sem disco)")
     linhas.append(f"⏱️ <b>Timeout HTTP configurado:</b> {config.API_TIMEOUT_SECONDS:g}s")
     return "\n".join(linhas)
 
 
-async def _enviar_pdf_salvo(destino, numero: str) -> None:
-    registro = database.buscar_por_numero(numero)
+async def _enviar_pdf_salvo(destino, numero: str, user_id: int) -> None:
+    registro = database.buscar_por_numero(numero, user_id=user_id)
     if not registro:
-        await destino.reply_html("❌ Orçamento não encontrado no histórico.", reply_markup=_teclado_voltar_menu())
+        await destino.reply_html("❌ Orçamento não encontrado no seu histórico.", reply_markup=_teclado_voltar_menu())
         return
 
-    pdf_path = Path(registro["pdf_path"])
-    if not pdf_path.exists():
-        logger.info("PDF %s ausente em disco; regenerando via payload SQLite.", pdf_path)
-        pdf_engine.generate_pdf(registro["payload"], pdf_path)
+    caption = f"📄 Reenvio do Orçamento #{registro['numero']} — {registro['cliente_nome']}"
+    file_id = str(registro.get("telegram_file_id", "")).strip()
 
-    with open(pdf_path, "rb") as arquivo_pdf:
-        await destino.reply_document(
-            document=arquivo_pdf,
-            filename=pdf_path.name,
-            caption=f"📄 Reenvio do Orçamento #{registro['numero']} — {registro['cliente_nome']}",
-            reply_markup=_teclado_voltar_menu(),
-        )
+    if file_id:
+        try:
+            await destino.reply_document(
+                document=file_id,
+                caption=caption,
+                reply_markup=_teclado_voltar_menu(),
+            )
+            return
+        except Exception as exc:
+            logger.warning("Falha ao reenviar via file_id (%s); regerando em memória...", exc)
+
+    # Fallback: regera o PDF 100% em memória RAM a partir do JSON salvo no SQLite
+    pdf_bytes = pdf_engine.generate_pdf_bytes(registro["payload"])
+    arquivo_memoria = io.BytesIO(pdf_bytes)
+    arquivo_memoria.name = f"Orcamento_{registro['numero']}.pdf"
+    await destino.reply_document(
+        document=arquivo_memoria,
+        filename=arquivo_memoria.name,
+        caption=caption,
+        reply_markup=_teclado_voltar_menu(),
+    )
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -746,6 +783,7 @@ async def callback_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     query = update.callback_query
     await query.answer()
     chave = query.data or ""
+    user_id = _uid(update)
 
     if chave == "menu_principal":
         await _responder_callback(
@@ -756,17 +794,17 @@ async def callback_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
 
     if chave == "menu_config":
-        texto, teclado = _montar_view_configuracoes()
+        texto, teclado = _montar_view_configuracoes(user_id)
         await _responder_callback(query, texto, reply_markup=teclado)
         return
 
     if chave.startswith("cfg_pedir_"):
         alvo = chave.replace("cfg_pedir_", "", 1)
         descricoes = {
-            "historico": "todo o <b>histórico de orçamentos</b> (incluindo dados de clientes salvos neles) e os <b>PDFs da pasta output/</b>, reiniciando a numeração para #000000001",
-            "empresa": "todos os <b>dados da empresa emissora</b> salvos no banco",
-            "catalogo": "todos os <b>produtos do catálogo</b> (<code>catalogo.json</code>)",
-            "tudo": "<b>TUDO</b>: histórico de orçamentos, PDFs, dados de clientes, dados da empresa e todo o catálogo",
+            "historico": "todo o <b>seu histórico de orçamentos</b> (incluindo dados de clientes salvos neles), reiniciando sua numeração para #000000001",
+            "empresa": "todos os <b>dados da sua empresa emissora</b> salvos na sua conta",
+            "catalogo": "todos os <b>produtos do seu catálogo</b>",
+            "tudo": "<b>TUDO da sua conta</b>: seu histórico, dados de clientes, sua empresa e seu catálogo",
         }
         desc = descricoes.get(alvo)
         if not desc:
@@ -781,7 +819,7 @@ async def callback_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             query,
             f"⚠️ <b>Confirmação de Exclusão</b>\n\n"
             f"Tem certeza que deseja apagar {desc}?\n\n"
-            "<i>Esta ação não pode ser desfeita.</i>",
+            "<i>Esta ação afeta apenas a sua conta e não pode ser desfeita.</i>",
             reply_markup=teclado_conf,
         )
         return
@@ -790,30 +828,30 @@ async def callback_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         alvo = chave.replace("cfg_confirmar_", "", 1)
         resumo_acao = ""
         if alvo == "historico":
-            qtd_reg, qtd_pdfs = database.limpar_historico()
-            resumo_acao = f"✅ Histórico limpo ({qtd_reg} orçamento(s) e {qtd_pdfs} PDF(s) removidos)."
-            logger.info("Limpeza manual: histórico zerado (%s registros, %s PDFs).", qtd_reg, qtd_pdfs)
+            qtd_reg = database.limpar_historico(user_id=user_id)
+            resumo_acao = f"✅ Seu histórico foi limpo ({qtd_reg} orçamento(s) removido(s))."
+            logger.info("Limpeza user=%s: histórico zerado (%s registros).", user_id, qtd_reg)
         elif alvo == "empresa":
-            database.limpar_empresa()
-            resumo_acao = "✅ Dados da empresa emissora excluídos."
-            logger.info("Limpeza manual: dados da empresa zerados.")
+            database.limpar_empresa(user_id=user_id)
+            resumo_acao = "✅ Dados da sua empresa emissora excluídos."
+            logger.info("Limpeza user=%s: dados da empresa zerados.", user_id)
         elif alvo == "catalogo":
-            calculator.salvar_catalogo([])
-            resumo_acao = "✅ Catálogo esvaziado (<code>catalogo.json</code> limpo)."
-            logger.info("Limpeza manual: catálogo esvaziado.")
+            database.salvar_catalogo_usuario(user_id, [])
+            resumo_acao = "✅ Seu catálogo foi esvaziado."
+            logger.info("Limpeza user=%s: catálogo esvaziado.", user_id)
         elif alvo == "tudo":
-            qtd_reg, qtd_pdfs = database.limpar_historico()
-            database.limpar_empresa()
-            calculator.salvar_catalogo([])
+            qtd_reg = database.limpar_historico(user_id=user_id)
+            database.limpar_empresa(user_id=user_id)
+            database.salvar_catalogo_usuario(user_id, [])
             resumo_acao = (
-                f"✅ Reset completo realizado!\n"
-                f"• {qtd_reg} orçamento(s) e {qtd_pdfs} PDF(s) removidos\n"
+                f"✅ Reset completo da sua conta realizado!\n"
+                f"• {qtd_reg} orçamento(s) removido(s)\n"
                 "• Dados da empresa limpos\n"
                 "• Catálogo esvaziado"
             )
-            logger.info("Limpeza manual: RESET COMPLETO executado.")
+            logger.info("Limpeza user=%s: RESET COMPLETO executado.", user_id)
 
-        texto_cfg, teclado_cfg = _montar_view_configuracoes()
+        texto_cfg, teclado_cfg = _montar_view_configuracoes(user_id)
         await _responder_callback(
             query,
             f"{resumo_acao}\n\n{texto_cfg}",
@@ -822,13 +860,13 @@ async def callback_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
 
     if chave == "menu_empresa":
-        empresa = database.obter_empresa()
+        empresa = database.obter_empresa(user_id=user_id)
         texto, teclado = _montar_view_empresa(empresa, modo_edicao=False)
         await _responder_callback(query, texto, reply_markup=teclado)
         return
 
     if chave == "menu_catalogo":
-        catalogo = calculator.carregar_catalogo()
+        catalogo = _obter_catalogo(user_id)
         await _responder_callback(
             query,
             _formatar_texto_catalogo(catalogo),
@@ -837,14 +875,14 @@ async def callback_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
 
     if chave == "menu_historico":
-        texto, teclado = _montar_historico_view()
+        texto, teclado = _montar_historico_view(user_id)
         await _responder_callback(query, texto, reply_markup=teclado)
         return
 
     if chave == "menu_status":
         if query.message and query.message.text:
             await query.edit_message_text("🔎 Testando conectividade e latência das integrações...", parse_mode="HTML")
-            texto_status = await _montar_status_texto()
+            texto_status = await _montar_status_texto(user_id)
             await query.edit_message_text(
                 texto_status,
                 parse_mode="HTML",
@@ -852,13 +890,13 @@ async def callback_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             )
         else:
             aguarde = await query.message.reply_html("🔎 Testando conectividade e latência das integrações...")
-            texto_status = await _montar_status_texto()
+            texto_status = await _montar_status_texto(user_id)
             await aguarde.edit_text(texto_status, parse_mode="HTML", reply_markup=_teclado_voltar_menu())
         return
 
     if chave.startswith("menu_pdf_"):
         numero = chave.replace("menu_pdf_", "", 1)
-        await _enviar_pdf_salvo(query.message, numero)
+        await _enviar_pdf_salvo(query.message, numero, user_id=user_id)
         return
 
     texto = TUTORIAL_TEXTOS.get(chave, TUTORIAL_TEXTOS["tut_menu"])
@@ -871,7 +909,7 @@ async def cmd_config(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await _negar_acesso(update)
         return
 
-    texto, teclado = _montar_view_configuracoes()
+    texto, teclado = _montar_view_configuracoes(_uid(update))
     await update.message.reply_html(texto, reply_markup=teclado)
 
 
@@ -880,7 +918,7 @@ async def cmd_empresa(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await _negar_acesso(update)
         return
 
-    empresa = database.obter_empresa()
+    empresa = database.obter_empresa(user_id=_uid(update))
     texto, teclado = _montar_view_empresa(empresa, modo_edicao=False)
     await update.message.reply_html(texto, reply_markup=teclado)
 
@@ -892,7 +930,7 @@ async def callback_emp_editar_menu(update: Update, context: ContextTypes.DEFAULT
 
     query = update.callback_query
     await query.answer()
-    empresa = database.obter_empresa()
+    empresa = database.obter_empresa(user_id=_uid(update))
     texto, teclado = _montar_view_empresa(empresa, modo_edicao=True)
     await _responder_callback(query, texto, reply_markup=teclado)
     return ConversationHandler.END
@@ -904,9 +942,10 @@ async def callback_emp_limpar(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
 
     query = update.callback_query
-    vazios = {k: "" for k in config.EMPRESA_CONFIG}
-    empresa = database.salvar_empresa(vazios)
-    await query.answer("Dados da empresa limpos!")
+    user_id = _uid(update)
+    database.limpar_empresa(user_id=user_id)
+    empresa = database.obter_empresa(user_id=user_id)
+    await query.answer("Dados da sua empresa limpos!")
     texto, teclado = _montar_view_empresa(empresa, modo_edicao=False)
     await _responder_callback(query, texto, reply_markup=teclado)
 
@@ -953,7 +992,8 @@ async def receber_emp_cnpj(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             "empresa_cidade": d["cliente_cidade"],
             "empresa_cep": d["cliente_cep"],
             "empresa_fone": d["cliente_fone"],
-        }
+        },
+        user_id=_uid(update),
     )
     texto_emp, teclado_emp = _montar_view_empresa(empresa_atualizada, modo_edicao=False)
     await status_msg.edit_text(
@@ -974,7 +1014,7 @@ async def callback_emp_campo(update: Update, context: ContextTypes.DEFAULT_TYPE)
     campo = (query.data or "").replace("emp_campo_", "", 1)
     context.user_data["emp_edit_campo"] = campo
     rotulo = CAMPOS_EMPRESA.get(campo, campo)
-    atual = database.obter_empresa().get(campo, "")
+    atual = database.obter_empresa(user_id=_uid(update)).get(campo, "")
 
     teclado = InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Cancelar", callback_data="emp_editar_menu")]])
     await _responder_callback(
@@ -997,7 +1037,7 @@ async def receber_emp_campo(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if valor == "-":
         valor = ""
 
-    empresa = database.salvar_empresa({campo: valor})
+    empresa = database.salvar_empresa({campo: valor}, user_id=_uid(update))
     texto_emp, teclado_emp = _montar_view_empresa(empresa, modo_edicao=True)
     await update.message.reply_html(
         f"✅ <b>{CAMPOS_EMPRESA[campo]}</b> atualizado!\n\n{texto_emp}",
@@ -1011,7 +1051,7 @@ async def cmd_catalogo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await _negar_acesso(update)
         return
 
-    catalogo = calculator.carregar_catalogo()
+    catalogo = _obter_catalogo(_uid(update))
     await update.message.reply_html(
         _formatar_texto_catalogo(catalogo),
         reply_markup=_teclado_catalogo_acoes(bool(catalogo)),
@@ -1019,7 +1059,7 @@ async def cmd_catalogo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 # ==============================================================================
-# Gerenciamento do Catálogo (CRUD no catalogo.json via Telegram)
+# Gerenciamento do Catálogo (isolado por conta do Telegram)
 # ==============================================================================
 
 
@@ -1033,7 +1073,7 @@ async def callback_cat_gerenciar(update: Update, context: ContextTypes.DEFAULT_T
     context.user_data.pop("cat_edit_codigo", None)
     context.user_data.pop("cat_edit_campo", None)
 
-    catalogo = calculator.carregar_catalogo()
+    catalogo = _obter_catalogo(_uid(update))
     texto, teclado = _montar_view_gerenciar_catalogo(catalogo)
     await _responder_callback(query, texto, reply_markup=teclado)
     return ConversationHandler.END
@@ -1045,16 +1085,17 @@ async def callback_cat_excluir(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     query = update.callback_query
+    user_id = _uid(update)
     codigo = (query.data or "").replace("cat_del_", "", 1)
-    removido = calculator.excluir_produto_catalogo(codigo)
+    removido = _excluir_produto(user_id, codigo)
 
     if removido:
         await query.answer(f"Produto {codigo} excluído!")
-        logger.info("Produto #%s (%s) excluído do catalogo.json.", codigo, removido["descricao"])
+        logger.info("User=%s excluiu produto #%s (%s).", user_id, codigo, removido["descricao"])
     else:
         await query.answer("Produto já foi removido.")
 
-    catalogo = calculator.carregar_catalogo()
+    catalogo = _obter_catalogo(user_id)
     texto, teclado = _montar_view_gerenciar_catalogo(catalogo)
     await _responder_callback(query, texto, reply_markup=teclado)
 
@@ -1128,12 +1169,13 @@ async def receber_cat_novo(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         )
         return ESTADO_CAT_NOVO
 
-    novo = calculator.adicionar_produto_catalogo(descricao=descricao, valor_unitario=preco, un=unidade)
-    logger.info("Produto #%s (%s) adicionado ao catalogo.json.", novo["codigo"], novo["descricao"])
+    user_id = _uid(update)
+    novo = _adicionar_produto(user_id, descricao=descricao, valor_unitario=preco, un=unidade)
+    logger.info("User=%s cadastrou produto #%s (%s).", user_id, novo["codigo"], novo["descricao"])
 
-    catalogo = calculator.carregar_catalogo()
+    catalogo = _obter_catalogo(user_id)
     await update.message.reply_html(
-        f"✅ <b>Produto cadastrado no catálogo!</b>\n\n"
+        f"✅ <b>Produto cadastrado no seu catálogo!</b>\n\n"
         f"• <b>Código:</b> <code>{novo['codigo']}</code>\n"
         f"• <b>Descrição:</b> {html.escape(novo['descricao'])}\n"
         f"• <b>Preço:</b> R$ {calculator.formatar_moeda(novo['valor_unitario'])} / {html.escape(novo['un'])}",
@@ -1151,7 +1193,7 @@ async def callback_cat_editar_escolher(update: Update, context: ContextTypes.DEF
     await query.answer()
     codigo = (query.data or "").replace("cat_edit_", "", 1)
 
-    catalogo = calculator.carregar_catalogo()
+    catalogo = _obter_catalogo(_uid(update))
     produto = next((p for p in catalogo if str(p.get("codigo", "")).zfill(2) == codigo), None)
     if not produto:
         texto, teclado = _montar_view_gerenciar_catalogo(catalogo)
@@ -1227,8 +1269,9 @@ async def receber_cat_editar_valor(update: Update, context: ContextTypes.DEFAULT
         await update.message.reply_html("⚠️ O valor não pode ficar vazio.", reply_markup=teclado_cancel)
         return ESTADO_CAT_EDITAR_VALOR
 
+    user_id = _uid(update)
     try:
-        atualizado = calculator.editar_produto_catalogo(codigo=codigo, campo=campo, novo_valor=valor_validado)
+        atualizado = _editar_produto(user_id, codigo=codigo, campo=campo, novo_valor=valor_validado)
     except ValueError as exc:
         await update.message.reply_html(f"⚠️ {html.escape(str(exc))}", reply_markup=teclado_cancel)
         return ESTADO_CAT_EDITAR_VALOR
@@ -1240,10 +1283,10 @@ async def receber_cat_editar_valor(update: Update, context: ContextTypes.DEFAULT
         await update.message.reply_html("❌ Produto não encontrado.", reply_markup=_teclado_voltar_menu())
         return ConversationHandler.END
 
-    logger.info("Produto #%s atualizado no catalogo.json (%s).", atualizado["codigo"], campo)
-    catalogo = calculator.carregar_catalogo()
+    logger.info("User=%s atualizou produto #%s (%s).", user_id, atualizado["codigo"], campo)
+    catalogo = _obter_catalogo(user_id)
     await update.message.reply_html(
-        f"✅ <b>Produto <code>{atualizado['codigo']}</code> atualizado no catálogo!</b>\n\n"
+        f"✅ <b>Produto <code>{atualizado['codigo']}</code> atualizado no seu catálogo!</b>\n\n"
         f"• <b>Nº no Catálogo:</b> <code>{atualizado['codigo']}</code>\n"
         f"• <b>Código/EAN (PDF):</b> <code>{html.escape(str(atualizado.get('ean', '')))}</code>\n"
         f"• <b>Descrição:</b> {html.escape(atualizado['descricao'])}\n"
@@ -1258,7 +1301,7 @@ async def cmd_historico(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await _negar_acesso(update)
         return
 
-    texto, teclado = _montar_historico_view()
+    texto, teclado = _montar_historico_view(_uid(update))
     await update.message.reply_html(texto, reply_markup=teclado)
 
 
@@ -1271,7 +1314,7 @@ async def cmd_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_html("ℹ️ Informe o número do orçamento. Exemplo: <code>/pdf 1</code>")
         return
 
-    await _enviar_pdf_salvo(update.message, context.args[0])
+    await _enviar_pdf_salvo(update.message, context.args[0], user_id=_uid(update))
 
 
 async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1280,7 +1323,7 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
 
     aguarde = await update.message.reply_html("🔎 Testando conectividade e latência das integrações...")
-    texto_status = await _montar_status_texto()
+    texto_status = await _montar_status_texto(_uid(update))
     await aguarde.edit_text(texto_status, parse_mode="HTML", reply_markup=_teclado_voltar_menu())
 
 
@@ -1312,7 +1355,7 @@ async def iniciar_novo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         await _negar_acesso(update)
         return ConversationHandler.END
 
-    empresa_salva = database.obter_empresa()
+    empresa_salva = database.obter_empresa(user_id=_uid(update))
     context.user_data["empresa"] = dict(empresa_salva)
     context.user_data["cliente"] = {}
     context.user_data["itens"] = []
@@ -1367,7 +1410,8 @@ async def receber_empresa_novo(update: Update, context: ContextTypes.DEFAULT_TYP
                     "empresa_cidade": d["cliente_cidade"],
                     "empresa_cep": d["cliente_cep"],
                     "empresa_fone": d["cliente_fone"],
-                }
+                },
+                user_id=_uid(update),
             )
             context.user_data["empresa"] = dict(emp_atualizada)
             await status_msg.edit_text(
@@ -1393,7 +1437,7 @@ async def receber_empresa_novo(update: Update, context: ContextTypes.DEFAULT_TYP
     if texto:
         emp_manual = {k: "" for k in config.EMPRESA_CONFIG}
         emp_manual["empresa_nome"] = texto.upper()
-        emp_salva = database.salvar_empresa(emp_manual)
+        emp_salva = database.salvar_empresa(emp_manual, user_id=_uid(update))
         context.user_data["empresa"] = dict(emp_salva)
         await update.message.reply_html(
             f"✅ <b>Empresa emissora definida:</b> {html.escape(emp_salva['empresa_nome'])}\n"
@@ -1574,7 +1618,7 @@ async def receber_item(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         )
         return ESTADO_ITENS
 
-    catalogo = calculator.carregar_catalogo()
+    catalogo = _obter_catalogo(_uid(update))
     item, erro = calculator.interpretar_entrada_item(texto, catalogo)
     if erro or not item:
         await update.message.reply_html(
@@ -1813,7 +1857,7 @@ async def receber_valor_edicao(update: Update, context: ContextTypes.DEFAULT_TYP
 async def callback_mostrar_catalogo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
     await query.answer()
-    catalogo = calculator.carregar_catalogo()
+    catalogo = _obter_catalogo(_uid(update))
     await query.message.reply_html(
         _formatar_texto_catalogo(catalogo),
         reply_markup=_teclado_itens(bool(context.user_data.get("itens"))),
@@ -1826,7 +1870,7 @@ async def callback_novo_cat_gerenciar(update: Update, context: ContextTypes.DEFA
     await query.answer()
     context.user_data.pop("novo_cat_codigo", None)
     context.user_data.pop("novo_cat_campo", None)
-    catalogo = calculator.carregar_catalogo()
+    catalogo = _obter_catalogo(_uid(update))
     texto, teclado = _montar_view_gerenciar_catalogo(catalogo, em_orcamento=True)
     await _responder_callback(query, texto, reply_markup=teclado)
     return ESTADO_ITENS
@@ -1834,15 +1878,16 @@ async def callback_novo_cat_gerenciar(update: Update, context: ContextTypes.DEFA
 
 async def callback_novo_cat_excluir(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
+    user_id = _uid(update)
     codigo = (query.data or "").replace("novo_cat_del_", "", 1)
-    removido = calculator.excluir_produto_catalogo(codigo)
+    removido = _excluir_produto(user_id, codigo)
     if removido:
-        await query.answer(f"Produto {codigo} excluído do catálogo!")
-        logger.info("Produto #%s (%s) excluído do catalogo.json durante /novo.", codigo, removido["descricao"])
+        await query.answer(f"Produto {codigo} excluído do seu catálogo!")
+        logger.info("User=%s excluiu produto #%s durante /novo.", user_id, codigo)
     else:
         await query.answer("Produto já foi removido.")
 
-    catalogo = calculator.carregar_catalogo()
+    catalogo = _obter_catalogo(user_id)
     texto, teclado = _montar_view_gerenciar_catalogo(catalogo, em_orcamento=True)
     await _responder_callback(query, texto, reply_markup=teclado)
     return ESTADO_ITENS
@@ -1909,12 +1954,13 @@ async def receber_novo_cat_novo(update: Update, context: ContextTypes.DEFAULT_TY
         )
         return ESTADO_NOVO_CAT_NOVO
 
-    novo = calculator.adicionar_produto_catalogo(descricao=descricao, valor_unitario=preco, un=unidade)
-    logger.info("Produto #%s (%s) cadastrado no catalogo.json durante /novo.", novo["codigo"], novo["descricao"])
+    user_id = _uid(update)
+    novo = _adicionar_produto(user_id, descricao=descricao, valor_unitario=preco, un=unidade)
+    logger.info("User=%s cadastrou produto #%s durante /novo.", user_id, novo["codigo"])
 
     itens = context.user_data.get("itens", [])
     await update.message.reply_html(
-        f"✅ <b>Produto <code>{novo['codigo']}</code> cadastrado no catálogo!</b>\n"
+        f"✅ <b>Produto <code>{novo['codigo']}</code> cadastrado no seu catálogo!</b>\n"
         f"{html.escape(novo['descricao'])} — R$ {calculator.formatar_moeda(novo['valor_unitario'])} / {html.escape(novo['un'])}\n\n"
         f"💡 Agora você já pode digitar <code>{novo['codigo']} 1</code> para adicioná-lo ao seu orçamento!",
         reply_markup=_teclado_itens(bool(itens)),
@@ -1927,7 +1973,7 @@ async def callback_novo_cat_editar_escolher(update: Update, context: ContextType
     await query.answer()
     codigo = (query.data or "").replace("novo_cat_edit_", "", 1)
 
-    catalogo = calculator.carregar_catalogo()
+    catalogo = _obter_catalogo(_uid(update))
     produto = next((p for p in catalogo if str(p.get("codigo", "")).zfill(2) == codigo), None)
     if not produto:
         texto, teclado = _montar_view_gerenciar_catalogo(catalogo, em_orcamento=True)
@@ -1998,8 +2044,9 @@ async def receber_novo_cat_editar_valor(update: Update, context: ContextTypes.DE
         await update.message.reply_html("⚠️ O valor não pode ficar vazio.", reply_markup=teclado_cancel)
         return ESTADO_NOVO_CAT_EDITAR
 
+    user_id = _uid(update)
     try:
-        atualizado = calculator.editar_produto_catalogo(codigo=codigo, campo=campo, novo_valor=valor_validado)
+        atualizado = _editar_produto(user_id, codigo=codigo, campo=campo, novo_valor=valor_validado)
     except ValueError as exc:
         await update.message.reply_html(f"⚠️ {html.escape(str(exc))}", reply_markup=teclado_cancel)
         return ESTADO_NOVO_CAT_EDITAR
@@ -2131,11 +2178,12 @@ async def _gerar_e_enviar_orcamento(update: Update, context: ContextTypes.DEFAUL
 
     aviso = await destino.reply_html("⚙️ Processando regras de negócio e gerando PDF A4...")
 
+    user_id = _uid(update)
     cliente = context.user_data.get("cliente", {})
     empresa = context.user_data.get("empresa")
     if empresa is None:
-        empresa = database.obter_empresa()
-    numero = database.obter_proximo_numero()
+        empresa = database.obter_empresa(user_id=user_id)
+    numero = database.obter_proximo_numero(user_id=user_id)
     orcamento = calculator.montar_orcamento(
         numero=numero,
         cliente=cliente,
@@ -2143,16 +2191,11 @@ async def _gerar_e_enviar_orcamento(update: Update, context: ContextTypes.DEFAUL
         empresa=empresa,
     )
 
+    # Gera o PDF 100% em memória RAM (zero arquivos salvos no disco do servidor)
     pdf_filename = f"Orcamento_{numero}.pdf"
-    pdf_path = config.OUTPUT_DIR / pdf_filename
-    pdf_engine.generate_pdf(orcamento, pdf_path)
-
-    user = update.effective_user
-    database.salvar_orcamento(
-        orcamento=orcamento,
-        pdf_path=str(pdf_path),
-        telegram_user_id=user.id if user else None,
-    )
+    pdf_bytes = pdf_engine.generate_pdf_bytes(orcamento)
+    arquivo_memoria = io.BytesIO(pdf_bytes)
+    arquivo_memoria.name = pdf_filename
 
     # Notificação opcional no Discord (em thread separada, sem bloquear o bot)
     res_discord = await asyncio.to_thread(api_client.enviar_notificacao_discord, orcamento)
@@ -2176,17 +2219,23 @@ async def _gerar_e_enviar_orcamento(update: Update, context: ContextTypes.DEFAUL
         f"{discord_linha}"
     )
 
-    with open(pdf_path, "rb") as arquivo_pdf:
-        await destino.reply_document(
-            document=arquivo_pdf,
-            filename=pdf_filename,
-            caption=legenda,
-            reply_markup=_teclado_voltar_menu(),
-        )
+    msg_enviada = await destino.reply_document(
+        document=arquivo_memoria,
+        filename=pdf_filename,
+        caption=legenda,
+        reply_markup=_teclado_voltar_menu(),
+    )
+    file_id = msg_enviada.document.file_id if msg_enviada and msg_enviada.document else ""
+
+    database.salvar_orcamento(
+        orcamento=orcamento,
+        telegram_user_id=user_id,
+        telegram_file_id=file_id,
+    )
 
     await aviso.delete()
     context.user_data.clear()
-    logger.info("Orçamento #%s gerado e entregue (total R$ %s).", numero, orcamento["valor_total_rs"])
+    logger.info("User=%s gerou orçamento #%s em memória (total R$ %s).", user_id, numero, orcamento["valor_total_rs"])
     return ConversationHandler.END
 
 

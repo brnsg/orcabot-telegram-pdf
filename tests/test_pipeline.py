@@ -1,9 +1,12 @@
 """
 Suíte de testes automatizados do OrçaBot.
 
-Valida todo o pipeline (regras de negócio, cálculo de descontos, geração de PDF,
-persistência em SQLite e resiliência de rede com fallback BrasilAPI -> ViaCEP)
-sem depender de credenciais reais do Telegram.
+Valida todo o pipeline:
+- Regras de negócio e desconto automático (5% a partir de R$ 1.500,00)
+- CRUD do catálogo JSON e isolamento multi-usuário por telegram_user_id
+- Geração de PDF A4 em memória RAM (BytesIO / sem gravar em disco)
+- Persistência em SQLite com telegram_file_id e proteção contra acesso cruzado (IDOR)
+- Resiliência de rede com fallback automático ViaCEP -> BrasilAPI
 """
 
 import tempfile
@@ -43,36 +46,32 @@ class TestOrcaBotPipeline(unittest.TestCase):
             }
         ]
 
-        # Item por código do catálogo ("01 2")
         item_cat, erro = calculator.interpretar_entrada_item("01 2", catalogo_fixture)
         self.assertIsNone(erro)
         self.assertIsNotNone(item_cat)
         self.assertEqual(item_cat["qtde"], 2.0)
 
-        # Item avulso com unidade explícita
         item_avulso, erro2 = calculator.interpretar_entrada_item("Suporte Rack 19; 3; PC; 85,50", catalogo_fixture)
         self.assertIsNone(erro2)
         self.assertEqual(item_avulso["un"], "PC")
         self.assertEqual(item_avulso["valor_unitario"], 85.50)
 
-        # Entrada inválida deve retornar erro amigável
         item_invalido, erro3 = calculator.interpretar_entrada_item("99 1", catalogo_fixture)
         self.assertIsNone(item_invalido)
         self.assertIsNotNone(erro3)
 
     def test_regras_condicionais_desconto_progressivo(self) -> None:
-        # Abaixo de R$ 1.500 -> 0% (inclusive R$ 600)
         pct0, val0, _ = calculator.calcular_desconto_progressivo(600.00)
         self.assertEqual(pct0, 0.0)
         self.assertEqual(val0, 0.0)
 
-        # A partir de R$ 1.500 -> 5%
         pct2, val2, _ = calculator.calcular_desconto_progressivo(2000.00)
         self.assertEqual(pct2, 5.0)
         self.assertEqual(val2, 100.0)
 
-    def test_geracao_pdf_e_persistencia_sqlite(self) -> None:
-        numero = database.obter_proximo_numero(db_path=self.db_path)
+    def test_geracao_pdf_em_memoria_e_persistencia_sqlite(self) -> None:
+        uid = 1001
+        numero = database.obter_proximo_numero(user_id=uid, db_path=self.db_path)
         self.assertEqual(numero, "000000001")
 
         cliente = {
@@ -89,16 +88,14 @@ class TestOrcaBotPipeline(unittest.TestCase):
         ]
 
         orcamento = calculator.montar_orcamento(numero=numero, cliente=cliente, itens_brutos=itens)
-        # Subtotal = 1500.00 + 200.00 = 1700.00 -> 5% desconto = 85.00 -> Total = 1615.00
         self.assertEqual(orcamento["desconto_pct"], 5.0)
         self.assertEqual(orcamento["valor_total_rs"], "1.615,00")
 
-        pdf_out = self.temp_path / f"Orcamento_{numero}.pdf"
-        pdf_engine.generate_pdf(orcamento, pdf_out)
-        self.assertTrue(pdf_out.exists())
+        # Gera PDF 100% em memória RAM sem gravar arquivo em disco
+        pdf_bytes = pdf_engine.generate_pdf_bytes(orcamento)
+        self.assertTrue(pdf_bytes.startswith(b"%PDF"))
 
-        # Verifica conteúdo extraível do PDF gerado
-        doc = fitz.open(pdf_out)
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
         texto_pdf = doc[0].get_text("text")
         doc.close()
 
@@ -109,18 +106,55 @@ class TestOrcaBotPipeline(unittest.TestCase):
         self.assertIn("1.615,00", texto_pdf)
         self.assertIn("Desconto", texto_pdf)
 
-        # Salva e consulta no SQLite
-        database.salvar_orcamento(orcamento, str(pdf_out), telegram_user_id=12345, db_path=self.db_path)
-        ultimos = database.listar_ultimos(limit=5, db_path=self.db_path)
+        database.salvar_orcamento(
+            orcamento,
+            telegram_user_id=uid,
+            telegram_file_id="BQACAgEAAxkBAA_FAKE_FILE_ID",
+            db_path=self.db_path,
+        )
+        ultimos = database.listar_ultimos(user_id=uid, limit=5, db_path=self.db_path)
         self.assertEqual(len(ultimos), 1)
         self.assertEqual(ultimos[0]["numero"], "000000001")
+        self.assertEqual(ultimos[0]["telegram_file_id"], "BQACAgEAAxkBAA_FAKE_FILE_ID")
 
-        buscado = database.buscar_por_numero("1", db_path=self.db_path)
+        buscado = database.buscar_por_numero("1", user_id=uid, db_path=self.db_path)
         self.assertIsNotNone(buscado)
         self.assertEqual(buscado["payload"]["cliente_nome"], "EMPRESA DEMO CLIENTE LTDA")
+        self.assertEqual(database.obter_proximo_numero(user_id=uid, db_path=self.db_path), "000000002")
 
-        # Próximo número deve incrementar automaticamente
-        self.assertEqual(database.obter_proximo_numero(db_path=self.db_path), "000000002")
+    def test_isolamento_multi_usuario(self) -> None:
+        """Garante que dois usuários nunca enxergam histórico, empresa ou catálogo um do outro."""
+        user_a = 111111
+        user_b = 222222
+
+        # Empresa isolada
+        database.salvar_empresa({"empresa_nome": "EMPRESA DO USUARIO A"}, user_id=user_a, db_path=self.db_path)
+        database.salvar_empresa({"empresa_nome": "EMPRESA DO USUARIO B"}, user_id=user_b, db_path=self.db_path)
+        self.assertEqual(database.obter_empresa(user_id=user_a, db_path=self.db_path)["empresa_nome"], "EMPRESA DO USUARIO A")
+        self.assertEqual(database.obter_empresa(user_id=user_b, db_path=self.db_path)["empresa_nome"], "EMPRESA DO USUARIO B")
+
+        # Catálogo isolado
+        database.salvar_catalogo_usuario(user_a, [{"codigo": "01", "descricao": "ITEM A", "un": "UN", "valor_unitario": 10.0}], db_path=self.db_path)
+        database.salvar_catalogo_usuario(user_b, [], db_path=self.db_path)
+        self.assertEqual(len(database.obter_catalogo_usuario(user_a, db_path=self.db_path)), 1)
+        self.assertEqual(len(database.obter_catalogo_usuario(user_b, db_path=self.db_path)), 0)
+
+        # Histórico isolado + proteção contra acesso cruzado (IDOR)
+        orc_a = calculator.montar_orcamento(
+            numero=database.obter_proximo_numero(user_id=user_a, db_path=self.db_path),
+            cliente={"cliente_nome": "CLIENTE SECRETO A"},
+            itens_brutos=[{"codigo": "01", "descricao": "ITEM A", "qtde": 1, "un": "UN", "valor_unitario": 100.0}],
+        )
+        database.salvar_orcamento(orc_a, telegram_user_id=user_a, telegram_file_id="FILE_A", db_path=self.db_path)
+
+        # Usuário B não pode ver nem buscar o orçamento #1 do Usuário A, e sua própria numeração começa em #1
+        self.assertEqual(database.contar_orcamentos(user_id=user_b, db_path=self.db_path), 0)
+        self.assertIsNone(database.buscar_por_numero("1", user_id=user_b, db_path=self.db_path))
+        self.assertEqual(database.obter_proximo_numero(user_id=user_b, db_path=self.db_path), "000000001")
+
+        # Limpeza do Usuário B não afeta o Usuário A
+        database.limpar_historico(user_id=user_b, db_path=self.db_path)
+        self.assertEqual(database.contar_orcamentos(user_id=user_a, db_path=self.db_path), 1)
 
     def test_resiliencia_cep_fallback_para_brasilapi(self) -> None:
         """Simula timeout no ViaCEP e valida que a BrasilAPI assume automaticamente."""
@@ -177,6 +211,7 @@ class TestOrcaBotPipeline(unittest.TestCase):
         self.assertEqual(calculator.carregar_catalogo(cat_tmp), [])
 
     def test_config_empresa_sqlite_e_pdf_sem_campos_falsos(self) -> None:
+        uid = 3003
         empresa_salva = database.salvar_empresa(
             {
                 "empresa_nome": "MINHA EMPRESA CHAT LTDA",
@@ -190,10 +225,11 @@ class TestOrcaBotPipeline(unittest.TestCase):
                 "operador": "BRIAN",
                 "pdv": "",
             },
+            user_id=uid,
             db_path=self.db_path,
         )
         self.assertEqual(empresa_salva["empresa_nome"], "MINHA EMPRESA CHAT LTDA")
-        self.assertEqual(database.obter_empresa(db_path=self.db_path)["operador"], "BRIAN")
+        self.assertEqual(database.obter_empresa(user_id=uid, db_path=self.db_path)["operador"], "BRIAN")
 
         orc = calculator.montar_orcamento(
             numero="000000009",
@@ -201,10 +237,8 @@ class TestOrcaBotPipeline(unittest.TestCase):
             itens_brutos=[{"codigo": "01", "descricao": "ITEM TESTE", "qtde": 1, "un": "UN", "valor_unitario": 100.0}],
             empresa=empresa_salva,
         )
-        pdf_out = self.temp_path / "empresa_chat.pdf"
-        pdf_engine.generate_pdf(orc, pdf_out)
-
-        doc = fitz.open(pdf_out)
+        pdf_bytes = pdf_engine.generate_pdf_bytes(orc)
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
         texto = doc[0].get_text("text")
         doc.close()
 
@@ -214,29 +248,24 @@ class TestOrcaBotPipeline(unittest.TestCase):
         self.assertNotIn("PDV:", texto)
 
     def test_limpeza_configuracoes(self) -> None:
-        out_dir = self.temp_path / "out_pdfs"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        pdf_fake = out_dir / "Orcamento_000000001.pdf"
-        pdf_fake.write_bytes(b"%PDF-1.4")
-
+        uid = 4004
         orc = calculator.montar_orcamento(
             numero="000000001",
             cliente={"cliente_nome": "TESTE LIMPEZA"},
             itens_brutos=[{"codigo": "01", "descricao": "ITEM", "qtde": 1, "un": "UN", "valor_unitario": 50.0}],
             empresa={"empresa_nome": "EMP TESTE"},
         )
-        database.salvar_orcamento(orc, str(pdf_fake), db_path=self.db_path)
-        database.salvar_empresa({"empresa_nome": "EMP TESTE"}, db_path=self.db_path)
+        database.salvar_orcamento(orc, telegram_user_id=uid, telegram_file_id="FILE_1", db_path=self.db_path)
+        database.salvar_empresa({"empresa_nome": "EMP TESTE"}, user_id=uid, db_path=self.db_path)
 
-        self.assertEqual(database.contar_orcamentos(db_path=self.db_path), 1)
-        qtd_reg, qtd_pdfs = database.limpar_historico(db_path=self.db_path, output_dir=out_dir)
+        self.assertEqual(database.contar_orcamentos(user_id=uid, db_path=self.db_path), 1)
+        qtd_reg = database.limpar_historico(user_id=uid, db_path=self.db_path)
         self.assertEqual(qtd_reg, 1)
-        self.assertEqual(qtd_pdfs, 1)
-        self.assertEqual(database.contar_orcamentos(db_path=self.db_path), 0)
-        self.assertEqual(database.obter_proximo_numero(db_path=self.db_path), "000000001")
+        self.assertEqual(database.contar_orcamentos(user_id=uid, db_path=self.db_path), 0)
+        self.assertEqual(database.obter_proximo_numero(user_id=uid, db_path=self.db_path), "000000001")
 
-        database.limpar_empresa(db_path=self.db_path)
-        self.assertEqual(database.obter_empresa(db_path=self.db_path)["empresa_nome"], "")
+        database.limpar_empresa(user_id=uid, db_path=self.db_path)
+        self.assertEqual(database.obter_empresa(user_id=uid, db_path=self.db_path)["empresa_nome"], "")
 
 
 if __name__ == "__main__":

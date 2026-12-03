@@ -15,7 +15,8 @@ O **OrçaBot** automatiza todo esse fluxo diretamente pelo **Telegram**, com men
 - **Campos opcionais inteligentes:** permite complementar **CPF/CNPJ**, **Telefone**, **E-mail** e **Inscrição Estadual** em um toque quando ainda não estiverem preenchidos — e nenhuma informação de exemplo entra no PDF final.
 - **CRUD completo do catálogo JSON pelo Telegram:** cadastrar, editar (nº no catálogo, código/EAN, descrição, unidade e preço) e excluir itens de `catalogo.json` direto pelo chat, inclusive durante um orçamento.
 - **Regras de negócio e entrega instantânea:** aplica validação condicional (`if/else`) de **5% de desconto atacado a partir de R$ 1.500,00**, gera um **PDF A4 formatado** com PyMuPDF, entrega o arquivo direto no Telegram, registra o histórico no **SQLite** e pode notificar um **Webhook do Discord**.
-- **Configurações e limpeza controlada (`/config`):** permite zerar histórico/PDFs, dados da empresa, catálogo ou fazer reset completo com tela de confirmação.
+- **Arquitetura multi-usuário com zero PDFs em disco:** qualquer usuário pode utilizar o bot no Telegram com **isolamento total por conta (`telegram_user_id`)** — empresa, catálogo e histórico são privados de cada usuário. Os PDFs são gerados **100% em memória RAM (`BytesIO`)** e armazenados na própria nuvem do Telegram via `file_id`, sem acumular arquivos no computador/servidor.
+- **Configurações e limpeza controlada (`/config`):** permite zerar histórico, dados da empresa, catálogo ou fazer reset completo da própria conta com tela de confirmação.
 
 ---
 
@@ -40,11 +41,11 @@ flowchart LR
 - `bot.py` — Orquestração do Bot do Telegram, menu interativo (`/start`), controle de acesso (`ALLOWED_USER_IDS`), fluxo guiado (`/novo`), gestão da empresa (`/empresa`), CRUD do catálogo (`/catalogo`), limpeza de dados (`/config`), tutorial interativo (`/tutorial`), diagnóstico de rede (`/status`) e tratamento global de erros.
 - `api_client.py` — Comunicação HTTPS com **BrasilAPI**, **ViaCEP** e **ReceitaWS** com fallback automático, health-check de latência (ms) e integração opcional com **Discord Webhook**.
 - `calculator.py` — Leitura e persistência do `catalogo.json`, interpretação/validação de itens e regra condicional (`if/else`) de desconto automático (5% a partir de R$ 1.500,00).
-- `pdf_engine.py` — Motor vetorial de geração do PDF A4 com PyMuPDF (`pymupdf`), tabela zebrada, quebra automática de linhas e fallback de fonte multiplataforma.
-- `database.py` — Persistência em SQLite para histórico de orçamentos, numeração sequencial, reenvio de PDFs (`/pdf <numero>`), perfil da empresa emissora e rotinas de limpeza.
+- `pdf_engine.py` — Motor vetorial de geração do PDF A4 em memória RAM (`generate_pdf_bytes`) com PyMuPDF (`pymupdf`), tabela zebrada, quebra automática de linhas e fallback de fonte multiplataforma.
+- `database.py` — Persistência multi-usuário em SQLite (isolada por `telegram_user_id`) para histórico, `telegram_file_id`, numeração sequencial, empresa emissora, catálogo individual e rotinas de limpeza.
 - `config.py` — Carregamento seguro de credenciais e parâmetros via `.env`.
-- `catalogo.json` — Catálogo estruturado de produtos e serviços em JSON.
-- `tests/test_pipeline.py` — Suíte com 8 testes automatizados cobrindo regras de cálculo, CRUD do catálogo, persistência SQLite, limpeza de configurações, resiliência de fallback e geração de PDF.
+- `catalogo.json` — Catálogo inicial padrão (template JSON) carregado para novos usuários.
+- `tests/test_pipeline.py` — Suíte com 9 testes automatizados cobrindo regras de cálculo, CRUD do catálogo, isolamento multi-usuário (proteção contra IDOR), limpeza de dados, resiliência de fallback e geração de PDF em memória.
 
 ---
 
@@ -139,6 +140,6 @@ flowchart LR
 
 ## 6. Melhorias Futuras (Roadmap)
 
-1. **Modo Multi-usuário com Armazenamento em Nuvem via `file_id`:** isolar registros por `telegram_user_id` no banco e gerar PDFs em memória (`BytesIO`), reutilizando o `file_id` do Telegram sem armazenar arquivos `.pdf` no disco do servidor.
+1. **Deploy Contínuo em Nuvem/Docker:** empacotar com `Dockerfile` para rodar 24/7 em VPS/nuvem (Render, Railway ou Oracle Cloud) sem depender do computador local ligado.
 2. **Orquestração Híbrida com n8n + Webhook:** migrar o gatilho de *Long Polling* para *Webhook HTTPS* integrado a um fluxo n8n com envio automático do PDF também por e-mail ao cliente e sincronização com Google Sheets.
 3. **Follow-up Automatizado (Agendamento Cron):** criar rotina agendada que identifica orçamentos emitidos há mais de 3 dias sem fechamento e dispara um lembrete no Telegram para acompanhamento comercial.

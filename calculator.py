@@ -33,18 +33,18 @@ def salvar_catalogo(catalogo: list[dict[str, Any]], catalogo_path: Path = config
         json.dump(catalogo, f, indent=2, ensure_ascii=False)
 
 
-def adicionar_produto_catalogo(
+def adicionar_produto_lista(
+    catalogo: list[dict[str, Any]],
     descricao: str,
     valor_unitario: float,
     un: str = "UN",
     ean: str = "",
-    catalogo_path: Path = config.CATALOGO_PATH,
-) -> dict[str, Any]:
-    """Adiciona um novo produto ao catalogo.json com código sequencial automático."""
-    catalogo = carregar_catalogo(catalogo_path)
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Adiciona um novo produto à lista de catálogo com código sequencial automático."""
+    nova_lista = [dict(p) for p in catalogo]
     codigos_existentes = [
         int(str(p.get("codigo", "0")))
-        for p in catalogo
+        for p in nova_lista
         if str(p.get("codigo", "")).isdigit()
     ]
     proximo_cod = (max(codigos_existentes) if codigos_existentes else 0) + 1
@@ -57,25 +57,21 @@ def adicionar_produto_catalogo(
         "un": (un.strip() or "UN").upper()[:4],
         "valor_unitario": round(float(valor_unitario), 2),
     }
-    catalogo.append(novo_produto)
-    salvar_catalogo(catalogo, catalogo_path)
-    return novo_produto
+    nova_lista.append(novo_produto)
+    return nova_lista, novo_produto
 
 
-def editar_produto_catalogo(
+def editar_produto_lista(
+    catalogo: list[dict[str, Any]],
     codigo: str,
     campo: str,
     novo_valor: Any,
-    catalogo_path: Path = config.CATALOGO_PATH,
-) -> Optional[dict[str, Any]]:
-    """
-    Edita um campo (codigo, ean, descricao, valor_unitario ou un)
-    de um produto do catalogo.json.
-    """
-    catalogo = carregar_catalogo(catalogo_path)
+) -> tuple[list[dict[str, Any]], Optional[dict[str, Any]]]:
+    """Edita um campo (codigo, ean, descricao, valor_unitario ou un) na lista do catálogo."""
+    nova_lista = [dict(p) for p in catalogo]
     cod_alvo = str(codigo).zfill(2)
 
-    for produto in catalogo:
+    for produto in nova_lista:
         if str(produto.get("codigo", "")).zfill(2) == cod_alvo:
             if campo == "codigo":
                 digitos = "".join(ch for ch in str(novo_valor) if ch.isdigit())
@@ -83,11 +79,13 @@ def editar_produto_catalogo(
                     raise ValueError("O número do catálogo deve ter de 1 a 3 dígitos (ex.: 01, 15).")
                 novo_cod = digitos.zfill(2)
                 if novo_cod != cod_alvo and any(
-                    str(p.get("codigo", "")).zfill(2) == novo_cod for p in catalogo
+                    str(p.get("codigo", "")).zfill(2) == novo_cod for p in nova_lista
                 ):
                     raise ValueError(f"Já existe um produto cadastrado com o número {novo_cod}.")
                 produto["codigo"] = novo_cod
-                catalogo.sort(key=lambda p: int(str(p.get("codigo", "0"))) if str(p.get("codigo", "")).isdigit() else 9999)
+                nova_lista.sort(
+                    key=lambda p: int(str(p.get("codigo", "0"))) if str(p.get("codigo", "")).isdigit() else 9999
+                )
             elif campo == "ean":
                 produto["ean"] = str(novo_valor).strip()[:20]
             elif campo == "descricao":
@@ -98,9 +96,52 @@ def editar_produto_catalogo(
                 produto["un"] = str(novo_valor).strip().upper()[:4]
             else:
                 raise ValueError(f"Campo inválido: {campo}")
-            salvar_catalogo(catalogo, catalogo_path)
-            return produto
-    return None
+            return nova_lista, produto
+    return nova_lista, None
+
+
+def excluir_produto_lista(
+    catalogo: list[dict[str, Any]],
+    codigo: str,
+) -> tuple[list[dict[str, Any]], Optional[dict[str, Any]]]:
+    """Remove um produto da lista do catálogo pelo código."""
+    cod_alvo = str(codigo).zfill(2)
+    removido = None
+    nova_lista = []
+    for produto in catalogo:
+        if removido is None and str(produto.get("codigo", "")).zfill(2) == cod_alvo:
+            removido = produto
+        else:
+            nova_lista.append(produto)
+    return nova_lista, removido
+
+
+def adicionar_produto_catalogo(
+    descricao: str,
+    valor_unitario: float,
+    un: str = "UN",
+    ean: str = "",
+    catalogo_path: Path = config.CATALOGO_PATH,
+) -> dict[str, Any]:
+    """Adiciona um novo produto ao catalogo.json com código sequencial automático."""
+    catalogo = carregar_catalogo(catalogo_path)
+    nova_lista, novo_produto = adicionar_produto_lista(catalogo, descricao, valor_unitario, un=un, ean=ean)
+    salvar_catalogo(nova_lista, catalogo_path)
+    return novo_produto
+
+
+def editar_produto_catalogo(
+    codigo: str,
+    campo: str,
+    novo_valor: Any,
+    catalogo_path: Path = config.CATALOGO_PATH,
+) -> Optional[dict[str, Any]]:
+    """Edita um campo (codigo, ean, descricao, valor_unitario ou un) no catalogo.json."""
+    catalogo = carregar_catalogo(catalogo_path)
+    nova_lista, produto = editar_produto_lista(catalogo, codigo, campo, novo_valor)
+    if produto is not None:
+        salvar_catalogo(nova_lista, catalogo_path)
+    return produto
 
 
 def excluir_produto_catalogo(
@@ -109,16 +150,7 @@ def excluir_produto_catalogo(
 ) -> Optional[dict[str, Any]]:
     """Remove um produto do catalogo.json pelo código."""
     catalogo = carregar_catalogo(catalogo_path)
-    cod_alvo = str(codigo).zfill(2)
-
-    removido = None
-    nova_lista = []
-    for produto in catalogo:
-        if removido is None and str(produto.get("codigo", "")).zfill(2) == cod_alvo:
-            removido = produto
-        else:
-            nova_lista.append(produto)
-
+    nova_lista, removido = excluir_produto_lista(catalogo, codigo)
     if removido is not None:
         salvar_catalogo(nova_lista, catalogo_path)
     return removido
