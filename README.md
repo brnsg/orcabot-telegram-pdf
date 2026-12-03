@@ -38,7 +38,7 @@ flowchart LR
 ```
 
 ### Estrutura de Arquivos
-- `bot.py` — Orquestração do Bot do Telegram, menu interativo (`/start`), controle de acesso (`ALLOWED_USER_IDS`), fluxo guiado (`/novo`), gestão da empresa (`/empresa`), CRUD do catálogo (`/catalogo`), limpeza de dados (`/config`), tutorial interativo (`/tutorial`), diagnóstico de rede (`/status`) e tratamento global de erros.
+- `bot.py` — Orquestração do Bot do Telegram, menu interativo (`/start`), controle de acesso opcional (`ALLOWED_USER_IDS`), fluxo guiado (`/novo`), gestão da empresa (`/empresa`), CRUD do catálogo (`/catalogo`), limpeza de dados (`/config`), tutorial interativo (`/tutorial`), diagnóstico de rede (`/status`) e tratamento global de erros.
 - `api_client.py` — Comunicação HTTPS com **BrasilAPI**, **ViaCEP** e **ReceitaWS** com fallback automático, health-check de latência (ms) e integração opcional com **Discord Webhook**.
 - `calculator.py` — Leitura e persistência do `catalogo.json`, interpretação/validação de itens e regra condicional (`if/else`) de desconto automático (5% a partir de R$ 1.500,00).
 - `pdf_engine.py` — Motor vetorial de geração do PDF A4 em memória RAM (`generate_pdf_bytes`) com PyMuPDF (`pymupdf`), tabela zebrada, quebra automática de linhas e fallback de fonte multiplataforma.
@@ -60,7 +60,7 @@ flowchart LR
 | **Auditoria (Opcional)** | Discord Webhook API (HTTP POST JSON) | Notificação em tempo real de orçamentos emitidos (ativa quando configurada no `.env`) |
 | **Geração de PDF** | PyMuPDF (`pymupdf`) | Renderização vetorial de PDF A4 com tabela zebrada e alinhamento preciso |
 | **Dados Estruturados** | JSON (`catalogo.json`, payloads REST) + SQLite | Catálogo editável, empresa emissora, histórico e numeração sequencial |
-| **Segurança** | `python-dotenv` (`.env`) | Isolamento de tokens, IDs autorizados (`ALLOWED_USER_IDS`) e parâmetros |
+| **Segurança** | `python-dotenv` (`.env`) | Isolamento de tokens, controle de acesso opcional (`ALLOWED_USER_IDS`) e isolamento multi-usuário por `telegram_user_id` |
 
 ---
 
@@ -100,8 +100,8 @@ flowchart LR
    Copy-Item .env.example .env
    ```
    Edite o arquivo `.env` e preencha:
-   - `TELEGRAM_BOT_TOKEN` (obtido no `@BotFather`)
-   - *(Após o primeiro `/start`)* `ALLOWED_USER_IDS` com o seu Telegram ID numérico
+   - `TELEGRAM_BOT_TOKEN` (obtido no `@BotFather`) — **obrigatório**
+   - *(Opcional)* `ALLOWED_USER_IDS` — deixe **vazio** para operar em modo público multi-usuário (cada conta tem empresa, catálogo e histórico 100% isolados pelo próprio `telegram_user_id`), ou informe IDs numéricos separados por vírgula para restringir o uso a contas específicas
    - *(Opcional)* `DISCORD_WEBHOOK_URL` para ativar o canal de auditoria no Discord
 
 5. **Execute os testes automatizados (sem precisar de token do Telegram):**
@@ -113,7 +113,7 @@ flowchart LR
    ```bash
    python bot.py
    ```
-   *(No Windows, você também pode iniciar com um duplo clique em `iniciar_bot.bat`.)*
+   *(No Windows, você também pode iniciar com um duplo clique em `iniciar_bot.bat`. O bot permanece online enquanto o processo estiver em execução; para disponibilidade 24/7 sem depender do computador local, basta hospedar o serviço em uma nuvem/VPS com o mesmo `.env`.)*
 
 ---
 
