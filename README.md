@@ -113,6 +113,7 @@ flowchart LR
    ```bash
    python bot.py
    ```
+   *(No Windows, você também pode iniciar com um duplo clique em `iniciar_bot.bat`.)*
 
 ---
 
