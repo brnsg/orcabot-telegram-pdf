@@ -2,6 +2,36 @@
 
 Projeto desenvolvido para a disciplina **Automação e Programabilidade em Redes** (UniSenac Campus Pelotas).
 
+> **Teste o bot agora mesmo (online 24/7 no Railway):**
+> - **Usuário no Telegram:** `@orcamentoredesbot`
+> - **Acesso direto:** [https://t.me/orcamentoredesbot](https://t.me/orcamentoredesbot)
+
+---
+
+## Como Acessar e Usar o Bot (Sem Instalar Nada)
+
+O **OrçaBot** está hospedado em nuvem e aberto em **modo multi-usuário isolado** (cada conta do Telegram possui sua própria empresa emissora, catálogo e histórico privados, sem interferir nos dados de outras pessoas):
+
+1. Abra o **Telegram** (no celular, computador ou Telegram Web).
+2. Acesse o link direto **[t.me/orcamentoredesbot](https://t.me/orcamentoredesbot)** ou pesquise por **`@orcamentoredesbot`** na barra de busca.
+3. Toque em **Começar** (ou envie `/start`) para abrir o menu interativo.
+4. Use **`/novo`** para emitir seu primeiro orçamento em PDF (ou **`/tutorial`** para ver o guia passo a passo).
+
+### Comandos Disponíveis no Telegram
+
+| Comando | Descrição |
+| :--- | :--- |
+| `/start` | Abre o menu principal interativo com resumo da conta |
+| `/novo` | Inicia o fluxo guiado para criar um novo orçamento em PDF |
+| `/empresa` | Cadastra ou edita os dados da empresa emissora (com busca por CNPJ/CEP) |
+| `/catalogo` | Lista, cadastra, edita ou exclui produtos do seu catálogo |
+| `/historico` | Exibe os últimos 5 orçamentos gerados pela sua conta |
+| `/pdf <nº>` | Reenvia instantaneamente um PDF já gerado a partir da nuvem do Telegram (ex.: `/pdf 1`) |
+| `/config` | Configurações e limpeza controlada (histórico, empresa, catálogo ou reset total) |
+| `/status` | Diagnóstico de rede e latência (ms) das APIs externas e do banco de dados |
+| `/tutorial` | Guia interativo passo a passo de uso do bot (também aceita `/ajuda`) |
+| `/cancelar` | Cancela qualquer operação ou cadastro em andamento |
+
 ---
 
 ## 1. Sobre o Projeto e Problema Resolvido
@@ -13,7 +43,7 @@ Em rotinas comerciais e de prestação de serviços, emitir orçamentos em PDF c
 O **OrçaBot** automatiza todo esse fluxo diretamente pelo **Telegram**, com menu interativo e comandos `/`:
 - **Preenchimento automático via APIs HTTPS:** ao informar um **CNPJ** (14 dígitos) ou **CEP** (8 dígitos), o bot consulta **BrasilAPI / ViaCEP / ReceitaWS** (com fallback automático de resiliência) para preencher cabeçalho da empresa e dados do cliente sem digitação manual.
 - **Campos opcionais inteligentes:** permite complementar **CPF/CNPJ**, **Telefone**, **E-mail** e **Inscrição Estadual** em um toque quando ainda não estiverem preenchidos — e nenhuma informação de exemplo entra no PDF final.
-- **CRUD completo do catálogo JSON pelo Telegram:** cadastrar, editar (nº no catálogo, código/EAN, descrição, unidade e preço) e excluir itens de `catalogo.json` direto pelo chat, inclusive durante um orçamento.
+- **CRUD completo do catálogo pelo Telegram:** cadastrar, editar (nº no catálogo, código/EAN, descrição, unidade e preço) e excluir itens direto pelo chat, inclusive durante um orçamento (com template inicial em `catalogo.json` e persistência individual por usuário no SQLite).
 - **Regras de negócio e entrega instantânea:** aplica validação condicional (`if/else`) de **5% de desconto atacado a partir de R$ 1.500,00**, gera um **PDF A4 formatado** com PyMuPDF, entrega o arquivo direto no Telegram, registra o histórico no **SQLite** e pode notificar um **Webhook do Discord**.
 - **Arquitetura multi-usuário com zero PDFs em disco:** qualquer usuário pode utilizar o bot no Telegram com **isolamento total por conta (`telegram_user_id`)** — empresa, catálogo e histórico são privados de cada usuário. Os PDFs são gerados **100% em memória RAM (`BytesIO`)** e armazenados na própria nuvem do Telegram via `file_id`, sem acumular arquivos no computador/servidor.
 - **Configurações e limpeza controlada (`/config`):** permite zerar histórico, dados da empresa, catálogo ou fazer reset completo da própria conta com tela de confirmação.
@@ -53,7 +83,7 @@ flowchart LR
 
 | Camada | Tecnologia / Serviço | Finalidade |
 | :--- | :--- | :--- |
-| **Linguagem** | Python 3.12+ | Motor principal de automação |
+| **Linguagem** | Python 3.10+ (testado em 3.12) | Motor principal de automação |
 | **Bot / Gatilho** | `python-telegram-bot` (Telegram Bot API) | Recebimento de comandos via HTTPS Long Polling, menus interativos e entrega do PDF |
 | **APIs de CNPJ** | BrasilAPI (primária) + ReceitaWS (fallback) | Consulta automatizada de Razão Social e endereço via HTTPS/JSON com tolerância a falhas |
 | **APIs de CEP** | ViaCEP (primária) + BrasilAPI v2 (fallback) | Preenchimento automático de endereço a partir do CEP via HTTPS/JSON |
@@ -61,6 +91,7 @@ flowchart LR
 | **Geração de PDF** | PyMuPDF (`pymupdf`) | Renderização vetorial de PDF A4 com tabela zebrada e alinhamento preciso |
 | **Dados Estruturados** | JSON (`catalogo.json`, payloads REST) + SQLite | Catálogo editável, empresa emissora, histórico e numeração sequencial |
 | **Segurança** | `python-dotenv` (`.env`) | Isolamento de tokens, controle de acesso opcional (`ALLOWED_USER_IDS`) e isolamento multi-usuário por `telegram_user_id` |
+| **Hospedagem (Deploy)** | Railway | Execução contínua em nuvem (24/7) sem depender de máquina local ligada |
 
 ---
 
@@ -97,7 +128,12 @@ flowchart LR
 
 4. **Configure as variáveis de ambiente:**
    ```powershell
+   # Windows (PowerShell)
    Copy-Item .env.example .env
+   ```
+   ```bash
+   # Linux / macOS
+   cp .env.example .env
    ```
    Edite o arquivo `.env` e preencha:
    - `TELEGRAM_BOT_TOKEN` (obtido no `@BotFather`) — **obrigatório**
@@ -141,6 +177,6 @@ flowchart LR
 
 ## 6. Melhorias Futuras (Roadmap)
 
-1. **Deploy Contínuo em Nuvem/Docker:** empacotar com `Dockerfile` para rodar 24/7 em VPS/nuvem (Render, Railway ou Oracle Cloud) sem depender do computador local ligado.
+1. **Persistência Gerenciada em Nuvem (Volume / PostgreSQL) + Docker:** anexar Volume persistente no Railway (ou migrar a camada `database.py` para PostgreSQL gerenciado) e empacotar com `Dockerfile`, garantindo retenção permanente dos dados entre redeploys.
 2. **Orquestração Híbrida com n8n + Webhook:** migrar o gatilho de *Long Polling* para *Webhook HTTPS* integrado a um fluxo n8n com envio automático do PDF também por e-mail ao cliente e sincronização com Google Sheets.
 3. **Follow-up Automatizado (Agendamento Cron):** criar rotina agendada que identifica orçamentos emitidos há mais de 3 dias sem fechamento e dispara um lembrete no Telegram para acompanhamento comercial.
